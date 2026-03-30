@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Napper Light++</title>
+
+<style>
+  body {
+    font-family: Arial;
+    text-align: center;
+    padding: 20px;
+    background: radial-gradient(circle at center, #1a1f3a, #0d1025);
+    color: white;
+  }
+
+  button, input {
+    font-size: 16px;
+    margin: 8px;
+    padding: 10px;
+  }
+
+  canvas {
+    margin-top: 20px;
+  }
+
+  #output, #log {
+    margin-top: 15px;
+  }
+</style>
+</head>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1a1f3a">
+<body>
+
+<h1>👶 Napper Light++</h1>
+
+<label>Alter (Monate): </label>
+<input type="number" id="age" value="4">
+
+<br>
+
+<label>Ziel Nachtschlaf: </label>
+<input type="time" id="bedtime" value="21:00">
+
+<br>
+
+<button onclick="wakeUp()">Baby ist wach</button>
+<button onclick="startNap()">Nap gestartet</button>
+<button onclick="endNap()">Nap beendet</button>
+
+<canvas id="clock" width="300" height="300"></canvas>
+
+<div id="output"></div>
+<div id="log"></div>
+
+<script>
+let lastWakeTime = null;
+let napStart = null;
+
+let naps = JSON.parse(localStorage.getItem("naps") || "[]");
+let wakeWindows = JSON.parse(localStorage.getItem("wakeWindows") || "[]");
+
+function saveData() {
+  localStorage.setItem("naps", JSON.stringify(naps));
+  localStorage.setItem("wakeWindows", JSON.stringify(wakeWindows));
+  localStorage.setItem("age", document.getElementById("age").value);
+}
+
+function loadData() {
+  let savedAge = localStorage.getItem("age");
+  if (savedAge) document.getElementById("age").value = savedAge;
+
+  renderLog();
+  drawClock();
+}
+
+function formatTime(date) {
+  return new Date(date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+}
+
+function minutesSinceMidnight(date) {
+  return date.getHours() * 60 + date.getMinutes();
+}
+
+function getBaseWake(age) {
+  if (age <= 2) return 75;
+  if (age <= 4) return 105;
+  if (age <= 6) return 135;
+  return 150;
+}
+
+function getLearnedWake() {
+  if (wakeWindows.length < 3) return null;
+
+  let recent = wakeWindows.slice(-10);
+  let avg = recent.reduce((a,b) => a+b, 0) / recent.length;
+
+  return Math.round(avg);
+}
+
+function getAverageNap() {
+  if (naps.length < 3) return 60;
+
+  let recent = naps.slice(-10);
+  let avg = recent.reduce((sum, n) => sum + n.length, 0) / recent.length;
+
+  return Math.round(avg);
+}
+
+function getBedtimeToday() {
+  let bedtimeInput = document.getElementById("bedtime").value;
+  let [h, m] = bedtimeInput.split(":");
+
+  let bedtime = new Date();
+  bedtime.setHours(h, m, 0, 0);
+
+  return bedtime;
+}
+
+function calculateNextSleep(wakeTime, napLength) {
+  let age = parseInt(document.getElementById("age").value);
+
+  let learned = getLearnedWake();
+  let baseWake = learned || getBaseWake(age);
+
+  if (napLength !== null) {
+    if (napLength < 45) baseWake -= 15;
+    else if (napLength > 90) baseWake += 10;
+  }
+
+  let next = new Date(wakeTime.getTime() + baseWake * 60000);
+
+  let bedtime = getBedtimeToday();
+  let latestNapEnd = new Date(bedtime.getTime() - baseWake * 60000);
+
+  if (next > latestNapEnd) {
+    next = bedtime;
+  }
+
+  return next;
+}
+
+function wakeUp() {
+  let now = new Date();
+
+  if (lastWakeTime) {
+    let wakeLength = Math.round((now - lastWakeTime) / 60000);
+    wakeWindows.push(wakeLength);
+  }
+
+  lastWakeTime = now;
+
+  let next = calculateNextSleep(lastWakeTime, null);
+
+  document.getElementById("output").innerHTML =
+    "Aufgewacht: " + formatTime(lastWakeTime) +
+    "<br>➡️ Nächster Schlaf: " + formatTime(next);
+
+  showLearning();
+  saveData();
+  drawClock();
+}
+
+function startNap() {
+  napStart = new Date();
+}
+
+function endNap() {
+  if (!napStart) return;
+
+  let napEnd = new Date();
+  let napLength = Math.round((napEnd - napStart) / 60000);
+
+  naps.push({
+    start: napStart,
+    end: napEnd,
+    length: napLength
+  });
+
+  cleanOldNaps();
+  saveData();
+
+  lastWakeTime = napEnd;
+
+  let next = calculateNextSleep(lastWakeTime, napLength);
+
+  document.getElementById("output").innerHTML =
+    "Nap: " + napLength + " min<br>" +
+    "➡️ Nächster Schlaf: " + formatTime(next);
+
+  renderLog();
+  showLearning();
+  drawClock();
+
+  napStart = null;
+}
+
+function cleanOldNaps() {
+  let now = new Date();
+  naps = naps.filter(n => (now - new Date(n.end)) < 24 * 60 * 60 * 1000);
+}
+
+function renderLog() {
+  let total = naps.reduce((sum, n) => sum + n.length, 0);
+
+  let html = "<h3>Letzte 24h</h3>";
+  html += "Naps: " + naps.length + "<br>";
+  html += "Gesamtschlaf: " + total + " min<br><br>";
+
+  naps.slice().reverse().forEach(n => {
+    html += formatTime(n.start) + " - " +
+            formatTime(n.end) +
+            " (" + n.length + " min)<br>";
+  });
+
+  document.getElementById("log").innerHTML = html;
+}
+
+function showLearning() {
+  let learned = getLearnedWake();
+  if (learned) {
+    document.getElementById("output").innerHTML +=
+      "<br><br>🧠 Gelernt: Wachzeit ~ " + learned + " min";
+  }
+}
+
+function drawClock() {
+  const canvas = document.getElementById("clock");
+  const ctx = canvas.getContext("2d");
+
+  const center = 150;
+  const radius = 120;
+
+  ctx.clearRect(0, 0, 300, 300);
+
+  function toAngle(min) {
+    return (min / 1440) * 2 * Math.PI - Math.PI/2;
+  }
+
+  function drawArc(startMin, endMin, color, dashed=false) {
+    ctx.beginPath();
+    ctx.setLineDash(dashed ? [6,6] : []);
+    ctx.arc(center, center, radius, toAngle(startMin), toAngle(endMin));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function minutes(date) {
+    return date.getHours()*60 + date.getMinutes();
+  }
+
+  let bedtimeInput = document.getElementById("bedtime").value.split(":");
+  let bedMin = bedtimeInput[0]*60 + parseInt(bedtimeInput[1]);
+  let wakeMin = 7*60;
+
+  if (bedMin > wakeMin) {
+    drawArc(bedMin, 1440, "#ffb870");
+    drawArc(0, wakeMin, "#ffb870");
+  } else {
+    drawArc(bedMin, wakeMin, "#ffb870");
+  }
+
+  naps.forEach(n => {
+    drawArc(minutes(new Date(n.start)), minutes(new Date(n.end)), "#6c8cff");
+  });
+
+  if (lastWakeTime) {
+    let tempTime = new Date(lastWakeTime);
+    let avgNap = getAverageNap();
+
+    for (let i=0; i<3; i++) {
+      let nextSleep = calculateNextSleep(tempTime, avgNap);
+
+      let start = minutes(nextSleep);
+      let end = start + avgNap;
+
+      drawArc(start, end, "#6c8cff", true);
+
+      tempTime = new Date(nextSleep.getTime() + avgNap*60000);
+
+      if (start > bedMin) break;
+    }
+  }
+
+  let now = new Date();
+  let angle = toAngle(minutes(now));
+
+  let x = center + radius * Math.cos(angle);
+  let y = center + radius * Math.sin(angle);
+
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, 2*Math.PI);
+  ctx.fillStyle = "#ff4d4d";
+  ctx.fill();
+}
+
+setInterval(drawClock, 60000);
+
+loadData();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js');}
+</script>
+
+</body>
+</html>
